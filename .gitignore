@@ -34,3 +34,8 @@ Output/
 __pycache__/
 Thumbs.db
 .DS_Store
+
+# 本地调试配置及个人同步记录
+*.launch
+.settings/stm32cubeide.project.prefs
+/BLACKLIST.md

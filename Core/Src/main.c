@@ -26,9 +26,11 @@
 #include "usart.h"
 #include "gpio.h"
 
-/* Private includes ----------------------------------------------------------*/
+/* Private includes -----------------------                                                                                                                        cccccx-----------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "TB6612.h"
+#include "motor_control.h"
+#include <stdio.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -49,7 +51,12 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-
+static Motor motor;
+static volatile uint32_t control_cycles;
+static volatile struct {
+  int32_t rpm, target, duty, state;
+  uint16_t count;
+} report;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -101,17 +108,42 @@ int main(void)
   MX_ADC1_Init();
   MX_IWDG_Init();
   /* USER CODE BEGIN 2 */
+  TB6612_Init();
+  if (HAL_TIM_Encoder_Start(&htim3, TIM_CHANNEL_ALL) != HAL_OK) Error_Handler();
+  Motor_Init(&motor, (uint16_t)htim3.Instance->CNT, HAL_GetTick());
+  __HAL_TIM_CLEAR_FLAG(&htim2, TIM_FLAG_UPDATE);
+  if (HAL_TIM_Base_Start_IT(&htim2) != HAL_OK) Error_Handler();
 
+  uint32_t fed = 0, sent = 0;
+  static char buf[64];
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    HAL_IWDG_Refresh(&hiwdg);
+    uint32_t cycles = control_cycles;
+    if (cycles != fed) {
+      HAL_IWDG_Refresh(&hiwdg);
+      fed = cycles;
+    }
+
+    if (cycles - sent >= 10 && huart2.gState == HAL_UART_STATE_READY) {
+      __disable_irq();
+      int rpm = report.rpm, target = report.target, duty = report.duty;
+      int state = report.state, count = report.count;
+      __enable_irq();
+      int len = snprintf(buf, sizeof buf, "%d,%d,%d,%d,%d\r\n",
+                         rpm, target, duty, state, count);
+      if (len > 0 && (size_t)len < sizeof buf) {
+        HAL_UART_Transmit_DMA(&huart2, (uint8_t *)buf, (uint16_t)len);
+      }
+      sent = cycles;
+    }
   }
   /* USER CODE END 3 */
 }
@@ -164,7 +196,26 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+  static uint8_t divider;
+  if (htim->Instance != TIM2 || ++divider < CONTROL_MS) return;
+  divider = 0;
 
+  uint16_t count = (uint16_t)htim3.Instance->CNT;
+  uint32_t now = HAL_GetTick();
+  int start = HAL_GPIO_ReadPin(KEY1_GPIO_Port, KEY1_Pin) == GPIO_PIN_RESET;
+  int speed = HAL_GPIO_ReadPin(KEY2_GPIO_Port, KEY2_Pin) == GPIO_PIN_RESET;
+  Motor_Step(&motor, count, now, start, speed);
+  TB6612_SetDuty((int16_t)motor.duty);
+
+  report.rpm = motor.rpm;
+  report.target = motor.target;
+  report.duty = motor.duty;
+  report.state = motor.state;
+  report.count = count;
+  ++control_cycles;
+}
 /* USER CODE END 4 */
 
 /**
@@ -176,6 +227,7 @@ void Error_Handler(void)
   /* USER CODE BEGIN Error_Handler_Debug */
   /* User can add his own implementation to report the HAL error return state */
   __disable_irq();
+  HAL_GPIO_WritePin(STBY_GPIO_Port, STBY_Pin, GPIO_PIN_RESET);
   while (1)
   {
   }
